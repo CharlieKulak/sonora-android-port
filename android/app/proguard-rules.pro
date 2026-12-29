@@ -1,0 +1,4 @@
+-keep class org.sonorahq.sonora.core.** { *; }
+-keep class org.sonorahq.sonora.model.NativeHost { *; }
+-keep class com.sun.jna.** { *; }
+-keep class * implements com.sun.jna.** { *; }
