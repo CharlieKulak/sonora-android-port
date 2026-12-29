@@ -10,3 +10,12 @@ __pycache__/
 /packaging/flatpak/*.flatpak
 /packaging/flatpak/flatpak
 /.flatpak-builder
+
+# Android port build artifacts & signing keys
+/android/.gradle
+/android/build
+/android/app/build
+/android/local.properties
+/android/*.jks
+/android/app/src/main/jniLibs
+/*.apk
