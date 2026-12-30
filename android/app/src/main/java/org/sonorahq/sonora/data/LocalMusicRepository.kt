@@ -30,6 +30,170 @@ data class DetectedFolderPlaylist(
     val trackIds: List<Long>,
 )
 
+data class LocalAlbumGroup(
+    val key: String,
+    val name: String,
+    val artist: String,
+    val artUri: Uri,
+    val tracks: List<LocalAudioTrack>,
+)
+
+data class LocalArtistGroup(
+    val key: String,
+    val name: String,
+    val artUri: Uri?,
+    val tracks: List<LocalAudioTrack>,
+)
+
+data class AlbumBucket(
+    val key: String,
+    val name: String,
+    val trackIds: List<Long>,
+)
+
+/**
+ * Pure JVM-testable core of [groupLocalAlbums] that deduplicates albums across MediaStore's
+ * folder/artist-dependent `ALBUM_ID` values and filters out playlist-folder duplicates.
+ */
+fun groupAlbumBucketsFromRefs(tracks: List<FolderTrackRef>): List<AlbumBucket> {
+    if (tracks.isEmpty()) return emptyList()
+
+    val playlistFolderKeys = detectFolderPlaylistsFromRefs(tracks)
+        .map { it.folderKey }
+        .toSet()
+
+    val usesAlbumPrefixConvention = tracks.any {
+        it.folderName.startsWith("Album - ", ignoreCase = true)
+    }
+
+    val candidates = if (usesAlbumPrefixConvention) {
+        tracks.filterNot { it.relativePath.trimEnd('/') in playlistFolderKeys }
+    } else {
+        tracks
+    }
+
+    fun albumDisplayName(track: FolderTrackRef): String {
+        if (track.folderName.startsWith("Album - ", ignoreCase = true)) {
+            val fromFolder = track.folderName.substring("Album - ".length).trim()
+            if (fromFolder.isNotEmpty()) return fromFolder
+        }
+        return track.album.trim().ifBlank { "Unknown Album" }
+    }
+
+    return candidates
+        .groupBy { albumDisplayName(it).lowercase() }
+        .entries
+        .mapNotNull { (key, groupTracks) ->
+            if (groupTracks.isEmpty()) return@mapNotNull null
+            val deduped = groupTracks
+                .sortedBy { if (it.relativePath.trimEnd('/') in playlistFolderKeys) 1 else 0 }
+                .distinctBy { it.title.trim().lowercase() }
+                .sortedWith { a, b ->
+                    naturalCompare(a.displayName.ifBlank { a.title }, b.displayName.ifBlank { b.title })
+                }
+            AlbumBucket(
+                key = key,
+                name = albumDisplayName(deduped.first()),
+                trackIds = deduped.map { it.id },
+            )
+        }
+        .sortedBy { it.name.lowercase() }
+}
+
+/**
+ * Groups local tracks into deduplicated albums without splitting an album across MediaStore's
+ * folder/artist-dependent `ALBUM_ID` values or duplicating songs that also exist in playlist folders.
+ */
+fun groupLocalAlbums(tracks: List<LocalAudioTrack>): List<LocalAlbumGroup> {
+    if (tracks.isEmpty()) return emptyList()
+
+    val playlistFolderKeys = detectFolderPlaylists(tracks)
+        .map { it.folderKey }
+        .toSet()
+
+    val usesAlbumPrefixConvention = tracks.any {
+        it.folderName.startsWith("Album - ", ignoreCase = true)
+    }
+
+    val candidates = if (usesAlbumPrefixConvention) {
+        tracks.filterNot { it.relativePath.trimEnd('/') in playlistFolderKeys }
+    } else {
+        tracks
+    }
+
+    fun albumDisplayName(track: LocalAudioTrack): String {
+        if (track.folderName.startsWith("Album - ", ignoreCase = true)) {
+            val fromFolder = track.folderName.substring("Album - ".length).trim()
+            if (fromFolder.isNotEmpty()) return fromFolder
+        }
+        return track.album.trim().ifBlank { "Unknown Album" }
+    }
+
+    val byAlbumKey = candidates.groupBy { albumDisplayName(it).lowercase() }
+
+    return byAlbumKey.entries.mapNotNull { (key, groupTracks) ->
+        if (groupTracks.isEmpty()) return@mapNotNull null
+
+        // Prefer non-playlist-folder copies if the same track appears twice in one album
+        val deduped = groupTracks
+            .sortedBy { if (it.relativePath.trimEnd('/') in playlistFolderKeys) 1 else 0 }
+            .distinctBy { "${it.title.trim().lowercase()}|${it.durationMs / 1000L}" }
+            .sortedWith { a, b ->
+                val trackCmp = when {
+                    a.trackNumber > 0 && b.trackNumber > 0 -> a.trackNumber.compareTo(b.trackNumber)
+                    else -> 0
+                }
+                if (trackCmp != 0) trackCmp
+                else naturalCompare(a.displayName.ifBlank { a.title }, b.displayName.ifBlank { b.title })
+            }
+
+        val displayName = albumDisplayName(deduped.first())
+        val primaryArtist = deduped
+            .groupingBy { it.artist.trim() }
+            .eachCount()
+            .maxByOrNull { it.value }
+            ?.key
+            ?.ifBlank { "Unknown Artist" }
+            ?: "Unknown Artist"
+
+        LocalAlbumGroup(
+            key = key,
+            name = displayName,
+            artist = primaryArtist,
+            artUri = deduped.first().albumArtUri,
+            tracks = deduped,
+        )
+    }.sortedBy { it.name.lowercase() }
+}
+
+/**
+ * Groups local tracks by artist (case-insensitively) and removes duplicate copies of the same
+ * track that appear in both an album folder and a playlist folder.
+ */
+fun groupLocalArtists(tracks: List<LocalAudioTrack>): List<LocalArtistGroup> {
+    if (tracks.isEmpty()) return emptyList()
+
+    val playlistFolderKeys = detectFolderPlaylists(tracks)
+        .map { it.folderKey }
+        .toSet()
+
+    return tracks
+        .groupBy { it.artist.trim().lowercase().ifBlank { "unknown artist" } }
+        .entries
+        .map { (key, list) ->
+            val deduped = list
+                .sortedBy { if (it.relativePath.trimEnd('/') in playlistFolderKeys) 1 else 0 }
+                .distinctBy { "${it.title.trim().lowercase()}|${it.album.trim().lowercase()}" }
+            LocalArtistGroup(
+                key = key,
+                name = deduped.first().artist.trim().ifBlank { "Unknown Artist" },
+                artUri = deduped.firstOrNull()?.albumArtUri,
+                tracks = deduped,
+            )
+        }
+        .sortedBy { it.name.lowercase() }
+}
+
 /**
  * Natural sort comparator so filenames like "2 - Foo.flac" come before "10 - Bar.flac".
  */

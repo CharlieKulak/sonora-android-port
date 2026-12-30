@@ -2,7 +2,6 @@ package org.sonorahq.sonora.ui.screens
 
 import android.Manifest
 import android.content.pm.PackageManager
-import android.net.Uri
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -68,8 +67,12 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import org.sonorahq.sonora.data.LocalAlbumGroup
+import org.sonorahq.sonora.data.LocalArtistGroup
 import org.sonorahq.sonora.data.LocalAudioTrack
 import org.sonorahq.sonora.data.LocalPlaylist
+import org.sonorahq.sonora.data.groupLocalAlbums
+import org.sonorahq.sonora.data.groupLocalArtists
 import org.sonorahq.sonora.model.SonoraController
 import org.sonorahq.sonora.ui.components.AddToLocalPlaylistDialog
 import org.sonorahq.sonora.ui.components.CoverArt
@@ -79,20 +82,6 @@ import org.sonorahq.sonora.ui.components.SonoraTrackRow
 import org.sonorahq.sonora.ui.components.TrackActionsDialog
 import org.sonorahq.sonora.ui.layout.LocalSonoraLayout
 import org.sonorahq.sonora.ui.theme.LocalSonoraPalette
-
-private data class LocalAlbumGroup(
-    val albumId: Long,
-    val name: String,
-    val artist: String,
-    val artUri: Uri,
-    val tracks: List<LocalAudioTrack>,
-)
-
-private data class LocalArtistGroup(
-    val name: String,
-    val artUri: Uri?,
-    val tracks: List<LocalAudioTrack>,
-)
 
 @Composable
 fun LocalMusicScreen(controller: SonoraController) {
@@ -131,8 +120,8 @@ fun LocalMusicScreen(controller: SonoraController) {
 
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0 Songs, 1 Albums, 2 Artists, 3 Playlists
     var filter by rememberSaveable { mutableStateOf("") }
-    var openAlbumId by rememberSaveable { mutableStateOf<Long?>(null) }
-    var openArtistName by rememberSaveable { mutableStateOf<String?>(null) }
+    var openAlbumKey by rememberSaveable { mutableStateOf<String?>(null) }
+    var openArtistKey by rememberSaveable { mutableStateOf<String?>(null) }
     var openPlaylistId by rememberSaveable { mutableStateOf<String?>(null) }
 
     var actionTrack by remember { mutableStateOf<LocalAudioTrack?>(null) }
@@ -182,28 +171,9 @@ fun LocalMusicScreen(controller: SonoraController) {
         return
     }
 
-    val albums = remember(tracks) {
-        tracks.groupBy { it.albumId }.map { (albumId, list) ->
-            val first = list.first()
-            LocalAlbumGroup(
-                albumId = albumId,
-                name = first.album,
-                artist = first.artist,
-                artUri = first.albumArtUri,
-                tracks = list.sortedBy { it.trackNumber },
-            )
-        }.sortedBy { it.name.lowercase() }
-    }
+    val albums = remember(tracks) { groupLocalAlbums(tracks) }
 
-    val artists = remember(tracks) {
-        tracks.groupBy { it.artist }.map { (artist, list) ->
-            LocalArtistGroup(
-                name = artist,
-                artUri = list.firstOrNull()?.albumArtUri,
-                tracks = list,
-            )
-        }.sortedBy { it.name.lowercase() }
-    }
+    val artists = remember(tracks) { groupLocalArtists(tracks) }
 
     // Drill-down: Local Playlist detail
     val activePlaylist = openPlaylistId?.let { id -> localPlaylists.firstOrNull { it.id == id } }
@@ -227,10 +197,10 @@ fun LocalMusicScreen(controller: SonoraController) {
             onRemoveIndex = { idx -> controller.removeTrackFromLocalPlaylist(activePlaylist.id, idx) },
             onMove = { from, to -> controller.moveTrackInLocalPlaylist(activePlaylist.id, from, to) },
         )
-    } else if (openAlbumId != null) {
-        val group = albums.firstOrNull { it.albumId == openAlbumId }
+    } else if (openAlbumKey != null) {
+        val group = albums.firstOrNull { it.key == openAlbumKey }
         if (group == null) {
-            openAlbumId = null
+            openAlbumKey = null
         } else {
             LocalGroupTracksView(
                 title = group.name,
@@ -238,7 +208,7 @@ fun LocalMusicScreen(controller: SonoraController) {
                 coverModel = group.artUri,
                 tracks = group.tracks,
                 nowPlayingTrackId = if (nowPlaying.isLocal) nowPlaying.trackId else "",
-                onBack = { openAlbumId = null },
+                onBack = { openAlbumKey = null },
                 onPlay = { idx -> controller.playLocalTracks(group.tracks, idx) },
                 onShuffle = {
                     controller.localEngine.setShuffle(true)
@@ -250,10 +220,10 @@ fun LocalMusicScreen(controller: SonoraController) {
                 onTrackMore = { actionTrack = it },
             )
         }
-    } else if (openArtistName != null) {
-        val group = artists.firstOrNull { it.name == openArtistName }
+    } else if (openArtistKey != null) {
+        val group = artists.firstOrNull { it.key == openArtistKey }
         if (group == null) {
-            openArtistName = null
+            openArtistKey = null
         } else {
             LocalGroupTracksView(
                 title = group.name,
@@ -261,7 +231,7 @@ fun LocalMusicScreen(controller: SonoraController) {
                 coverModel = group.artUri,
                 tracks = group.tracks,
                 nowPlayingTrackId = if (nowPlaying.isLocal) nowPlaying.trackId else "",
-                onBack = { openArtistName = null },
+                onBack = { openArtistKey = null },
                 onPlay = { idx -> controller.playLocalTracks(group.tracks, idx) },
                 onShuffle = {
                     controller.localEngine.setShuffle(true)
@@ -462,12 +432,12 @@ fun LocalMusicScreen(controller: SonoraController) {
                             verticalArrangement = Arrangement.spacedBy(layout.itemSpacing),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(albums, key = { it.albumId }) { album ->
+                            items(albums, key = { it.key }) { album ->
                                 SonoraMediaCard(
                                     title = album.name,
                                     subtitle = "${album.artist} · ${album.tracks.size}",
                                     coverModel = album.artUri,
-                                    onClick = { openAlbumId = album.albumId },
+                                    onClick = { openAlbumKey = album.key },
                                 )
                             }
                         }
@@ -485,13 +455,13 @@ fun LocalMusicScreen(controller: SonoraController) {
                             verticalArrangement = Arrangement.spacedBy(layout.itemSpacing),
                             modifier = Modifier.fillMaxSize(),
                         ) {
-                            items(artists, key = { it.name }) { artist ->
+                            items(artists, key = { it.key }) { artist ->
                                 SonoraMediaCard(
                                     title = artist.name,
                                     subtitle = "${artist.tracks.size} tracks",
                                     coverModel = artist.artUri,
                                     circular = true,
-                                    onClick = { openArtistName = artist.name },
+                                    onClick = { openArtistKey = artist.key },
                                 )
                             }
                         }

@@ -37,4 +37,21 @@ class FolderPlaylistDetectionTest {
         assertEquals(listOf(6L, 5L), detected.first { it.name == "idk" }.trackIds)
         assertEquals(listOf(7L), detected.first { it.name == "tiktok edits" }.trackIds)
     }
+
+    @Test
+    fun albumsDeduplicatePlaylistFolderCopiesAndSplitAlbums() {
+        val tracks = listOf(
+            fakeTrack(1, "Album - Drunk", "01 - Rabbot Ho.flac", "Drunk"),
+            fakeTrack(2, "Album - Drunk", "15 - Them Changes.flac", "Drunk"),
+            fakeTrack(3, "tiktok edits", "01 - Them Changes.flac", "Drunk"),
+            fakeTrack(4, "Album - Gunesh", "04 - Oriental Souvenir.flac", "Gunesh"),
+            fakeTrack(5, "idk", "11 - Oriental Souvenir.flac", "Gunesh"),
+            fakeTrack(6, "idk", "07 - crystal settings.flac", "dream OS"),
+        )
+
+        val albums = groupAlbumBucketsFromRefs(tracks)
+        assertEquals(listOf("Drunk", "Gunesh"), albums.map { it.name })
+        assertEquals(listOf(1L, 2L), albums.first { it.name == "Drunk" }.trackIds)
+        assertEquals(listOf(4L), albums.first { it.name == "Gunesh" }.trackIds)
+    }
 }
